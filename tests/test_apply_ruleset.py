@@ -48,12 +48,16 @@ def test_plain_and_named_job():
 def test_skips_unknowable():
     warned: list[str] = []
     assert job_checks("a", {"uses": "o/r/w.yml@v1"}, warned.append) == []
-    assert job_checks("c", {"if": "x"}, warned.append) == []
     dyn = {"strategy": {"matrix": "${{ fromJson(x) }}"}}
     assert job_checks("b", dyn, warned.append) == []
     axis = {"strategy": {"matrix": {"v": "${{ x }}"}}}
     assert job_checks("d", axis, warned.append) == []
-    assert len(warned) == 4
+    assert len(warned) == 3
+
+
+def test_job_with_if_is_required():
+    # skipped-by-conditional jobs report Success, so requiring them never blocks
+    assert job_checks("release", {"if": "github.ref == 'x'"}, print) == ["release"]
 
 
 def test_on_key_forms():

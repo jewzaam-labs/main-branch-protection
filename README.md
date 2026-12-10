@@ -17,7 +17,7 @@ need no local checkout. `--org` covers every non-archived repo, keeps going past
 failures (for example private repos on a plan without rulesets) and exits non-zero
 with the list of failed repos; `--checks` cannot be used with it. Options: `--repo
 OWNER/NAME`, `--checks "a,b"` (replaces the derived list, for jobs that cannot
-be expanded: reusable workflows, dynamic matrices, jobs with `if`), `--template
+be expanded: reusable workflows, dynamic matrices), `--template
 FILE`.
 
 The template is `main_branch_protection/main-branch-protection.json`.
