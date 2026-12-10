@@ -127,7 +127,7 @@ def test_gh_failure_names_the_call(monkeypatch):
         return subprocess.CompletedProcess(cmd, 1, "", "locked")
 
     monkeypatch.setattr(ar.subprocess, "run", run)
-    with pytest.raises(SystemExit) as e:
+    with pytest.raises(ar.GhError) as e:
         ar.gh("api", "-X", "POST", "repos/o/r/rulesets")
     assert "repos/o/r/rulesets" in str(e.value)
 
@@ -142,3 +142,69 @@ def test_console_script_target_resolves():
     ]
     module, func = scripts["main-branch-protection"].split(":")
     assert callable(getattr(import_module(module), func))
+
+
+PR_WF = "on: pull_request\njobs:\n  lint: {}\n"
+
+
+def _fake_api(repos, files, calls, fail=()):
+    """Route gh calls: org listing, workflow listing/raw, rulesets, writes."""
+
+    def run(cmd, **kw):
+        args = cmd[1:]
+        url = next((a for a in args if a.startswith(("orgs/", "repos/"))), "")
+        calls.append((args, kw.get("input")))
+        repo = "/".join(url.split("/")[1:3])
+        if repo in fail:
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 403 locked")
+        if url.startswith("orgs/"):
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(repos), "")
+        if "/contents/.github/workflows/" in url:
+            text = files[repo][url.rsplit("/", 1)[1]]
+            return subprocess.CompletedProcess(cmd, 0, text, "")
+        if url.endswith("/contents/.github/workflows"):
+            if repo not in files:
+                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 404 Not Found")
+            names = [
+                {"type": "file", "name": n, "path": f".github/workflows/{n}"}
+                for n in files[repo]
+            ]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(names), "")
+        if url.endswith("/rulesets") and "-X" not in args:
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+    return run
+
+
+def test_repo_flag_reads_workflows_without_checkout(monkeypatch, capsys):
+    calls: list = []
+    files = {"o/r": {"ci.yml": PR_WF, "notes.txt": "x"}}
+    monkeypatch.setattr(ar.subprocess, "run", _fake_api([], files, calls))
+    monkeypatch.setattr(sys, "argv", ["x", "--repo", "o/r", "--dry-run"])
+    ar.main()
+    assert "checks = ['lint']" in capsys.readouterr().out
+
+
+def test_org_sweep_applies_skips_and_reports_failures(monkeypatch, capsys):
+    calls: list = []
+    repos = ["o/a", "o/b", "o/skipme", "o/nowf"]
+    files = {"o/a": {"ci.yml": PR_WF}, "o/b": {"ci.yml": PR_WF}}
+    monkeypatch.setattr(
+        ar.subprocess, "run", _fake_api(repos, files, calls, fail={"o/b"})
+    )
+    monkeypatch.setattr(sys, "argv", ["x", "--org", "o", "--exclude", "skipme"])
+    with pytest.raises(SystemExit) as e:
+        ar.main()
+    assert "o/b" in str(e.value) and "1 repo(s) failed" in str(e.value)
+    out, err = capsys.readouterr()
+    assert "created ruleset 'main-branch-protection' on o/a" in out
+    assert "o/nowf: checks = []" in out
+    assert "skipme" not in out and "FAILED o/b" in err
+
+
+def test_org_rejects_checks_and_repo(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["x", "--org", "o", "--checks", "a"])
+    with pytest.raises(SystemExit) as e:
+        ar.main()
+    assert e.value.code == 2

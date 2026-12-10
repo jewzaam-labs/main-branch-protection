@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Create or update the org's branch ruleset on the repo in the current directory.
+"""Create or update the org's branch ruleset on one repo or a whole org.
 
-Run from a checkout. Needs the `gh` CLI logged in with admin on the repo.
-Required status checks are derived from the pull_request-triggered jobs in
-.github/workflows.
+Needs the `gh` CLI logged in with admin on the repo(s). Required status checks
+are derived from the pull_request-triggered jobs in .github/workflows.
 
-  python -m main_branch_protection [--dry-run] [--repo OWNER/NAME]
-      [--checks "a,b"] [--template FILE]
-  --checks replaces the derived list (use it for jobs this script cannot expand).
+  main-branch-protection [--dry-run] [--checks "a,b"]    # repo of the cwd,
+                                                         # workflows read locally
+  main-branch-protection --repo OWNER/NAME ...           # workflows read via API
+  main-branch-protection --org ORG [--exclude a,b] ...   # every non-archived repo
+
+--repo and --org need no checkout: workflows come from the default branch via
+the GitHub API. --checks replaces the derived list (use it for jobs this script
+cannot expand); it cannot be combined with --org.
 """
 
 import argparse
@@ -94,17 +98,43 @@ def job_checks(job_id, job, warn):
     ]
 
 
-def derive_checks(workflow_dir, warn):
+def derive_checks_from(texts, warn):
+    """Derive check names from workflow file contents ({filename: yaml text})."""
     checks = []
-    for path in sorted(
-        list(workflow_dir.glob("*.yml")) + list(workflow_dir.glob("*.yaml"))
-    ):
-        wf = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    for name in sorted(texts):
+        wf = yaml.safe_load(texts[name]) or {}
         if not triggers_on_pr(wf):
             continue
         for job_id, job in (wf.get("jobs") or {}).items():
             checks += job_checks(job_id, job, warn)
     return list(dict.fromkeys(checks))
+
+
+def derive_checks(workflow_dir, warn):
+    files = list(workflow_dir.glob("*.yml")) + list(workflow_dir.glob("*.yaml"))
+    return derive_checks_from(
+        {f.name: f.read_text(encoding="utf-8") for f in files}, warn
+    )
+
+
+def remote_workflows(repo):
+    """Workflow files on the repo's default branch, read through the API."""
+    try:
+        listing = json.loads(gh("api", f"repos/{repo}/contents/.github/workflows"))
+    except GhError as e:
+        if "Not Found" in str(e):
+            return {}
+        raise
+    texts = {}
+    for f in listing:
+        if f["type"] == "file" and f["name"].endswith((".yml", ".yaml")):
+            texts[f["name"]] = gh(
+                "api",
+                "-H",
+                "Accept: application/vnd.github.raw+json",
+                f"repos/{repo}/contents/{f['path']}",
+            )
+    return texts
 
 
 def build_ruleset(template, checks):
@@ -122,49 +152,44 @@ def warn(msg):
     print(f"warning: {msg}", file=sys.stderr)
 
 
+class GhError(Exception):
+    pass
+
+
 def gh(*args, stdin=None):
     r = subprocess.run(
-        ["gh", *args], input=stdin, capture_output=True, text=True, timeout=60
+        ["gh", *args],
+        input=stdin,
+        capture_output=True,
+        encoding="utf-8",  # gh emits UTF-8; the Windows default (cp1252) breaks on it
+        timeout=60,
     )
     if r.returncode:
-        sys.exit(f"gh {' '.join(args)} failed: {r.stderr.strip()}")
+        raise GhError(f"gh {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+def org_repos(org, exclude):
+    out = gh(
+        "api",
+        "--paginate",
+        f"orgs/{org}/repos?type=all&per_page=100",
+        "--jq",
+        ".[] | select(.archived | not) | .full_name",
     )
-    ap.add_argument(
-        "--dry-run", action="store_true", help="print the ruleset, change nothing"
-    )
-    ap.add_argument(
-        "--repo", help="OWNER/NAME (default: the repo of the current directory)"
-    )
-    ap.add_argument(
-        "--checks", help="comma-separated status checks, replaces the derived list"
-    )
-    ap.add_argument("--template", default=str(HERE / "main-branch-protection.json"))
-    args = ap.parse_args()
+    skip = {e.strip() for e in exclude.split(",") if e.strip()}
+    return [r for r in out.split() if r.split("/", 1)[1] not in skip]
 
-    repo = (
-        args.repo
-        or json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
-    )
-    if args.checks is not None:
-        checks = [c.strip() for c in args.checks.split(",") if c.strip()]
-    else:
-        checks = derive_checks(Path(".github/workflows"), warn)
+
+def apply_ruleset(repo, template, checks, dry_run, show_json):
+    """Create or update the ruleset on one repo."""
     if not checks:
-        warn(
-            "no required status checks: the rule stays, so branches must be up to date"
-        )
-    rs = build_ruleset(
-        json.loads(Path(args.template).read_text(encoding="utf-8")), checks
-    )
+        warn(f"{repo}: no required status checks, branches must still be up to date")
+    rs = build_ruleset(template, checks)
     print(f"{repo}: checks = {checks}")
-    if args.dry_run:
-        print(json.dumps(rs, indent=2))
+    if dry_run:
+        if show_json:
+            print(json.dumps(rs, indent=2))
         return
     existing = json.loads(gh("api", f"repos/{repo}/rulesets"))
     match = next((x for x in existing if x["name"] == rs["name"]), None)
@@ -175,6 +200,56 @@ def main():
     )
     gh("api", "-X", method, url, "--input", "-", stdin=json.dumps(rs))
     print(f"{'updated' if match else 'created'} ruleset '{rs['name']}' on {repo}")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--dry-run", action="store_true", help="print the ruleset, change nothing"
+    )
+    ap.add_argument("--repo", help="OWNER/NAME; workflows are read via the API")
+    ap.add_argument("--org", help="apply to every non-archived repo of this org")
+    ap.add_argument("--exclude", default="", help="with --org: repo names to skip")
+    ap.add_argument(
+        "--checks", help="comma-separated status checks, replaces the derived list"
+    )
+    ap.add_argument("--template", default=str(HERE / "main-branch-protection.json"))
+    args = ap.parse_args()
+    if args.org and (args.repo or args.checks is not None):
+        ap.error("--org cannot be combined with --repo or --checks")
+
+    template = json.loads(Path(args.template).read_text(encoding="utf-8"))
+    try:
+        if args.org:
+            failed = []
+            for repo in org_repos(args.org, args.exclude):
+                try:
+                    checks = derive_checks_from(remote_workflows(repo), warn)
+                    apply_ruleset(repo, template, checks, args.dry_run, False)
+                except GhError as e:
+                    print(f"FAILED {repo}: {e}", file=sys.stderr)
+                    failed.append(repo)
+            if failed:
+                sys.exit(f"{len(failed)} repo(s) failed: {', '.join(failed)}")
+            return
+        local = not args.repo
+        repo = (
+            args.repo
+            or json.loads(gh("repo", "view", "--json", "nameWithOwner"))[
+                "nameWithOwner"
+            ]
+        )
+        if args.checks is not None:
+            checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+        elif local:
+            checks = derive_checks(Path(".github/workflows"), warn)
+        else:
+            checks = derive_checks_from(remote_workflows(repo), warn)
+        apply_ruleset(repo, template, checks, args.dry_run, True)
+    except GhError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":
