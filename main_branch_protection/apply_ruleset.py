@@ -20,6 +20,7 @@ import json
 import re
 import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import yaml
@@ -146,6 +147,14 @@ def build_ruleset(template, checks):
     return rs
 
 
+def package_version():
+    """Installed version, or 'unknown' when run from a source tree."""
+    try:
+        return version("main_branch_protection")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 def warn(msg):
     print(f"warning: {msg}", file=sys.stderr)
 
@@ -202,7 +211,14 @@ def apply_ruleset(repo, template, checks, dry_run, show_json):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="main-branch-protection",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {package_version()}",
     )
     ap.add_argument(
         "--dry-run", action="store_true", help="print the ruleset, change nothing"

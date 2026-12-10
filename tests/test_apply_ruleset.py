@@ -212,3 +212,28 @@ def test_org_rejects_checks_and_repo(monkeypatch):
     with pytest.raises(SystemExit) as e:
         ar.main()
     assert e.value.code == 2
+
+
+def test_version_flag_prints_package_version(monkeypatch, capsys):
+    from importlib.metadata import version
+
+    monkeypatch.setattr(sys, "argv", ["x", "--version"])
+    with pytest.raises(SystemExit) as e:
+        ar.main()
+    assert e.value.code == 0
+    out = capsys.readouterr().out.strip()
+    assert out == f"main-branch-protection {version('main_branch_protection')}"
+
+
+def test_version_unknown_when_not_installed(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(ar, "version", missing)
+    monkeypatch.setattr(
+        sys, "argv", ["x", "--dry-run", "--repo", "o/r", "--checks", ""]
+    )
+    ar.main()  # a missing package must not break the normal path
+    assert ar.package_version() == "unknown"
