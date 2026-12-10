@@ -69,9 +69,7 @@ def job_checks(job_id, job, warn):
     if "uses" in job:
         warn(f"job '{job_id}' is a reusable workflow call: skipped, use --checks")
         return []
-    if "if" in job:
-        warn(f"job '{job_id}' has an `if`: skipped, may not run on every PR")
-        return []
+    # A job skipped by its `if` reports "Success", so it is safe to require.
     name = str(job.get("name", job_id))
     matrix = (job.get("strategy") or {}).get("matrix")
     if matrix is None:
