@@ -63,7 +63,7 @@ def test_on_key_forms():
     assert not triggers_on_pr({"on": {"push": {}}})
 
 
-def test_build_strips_server_fields_and_drops_empty_checks():
+def test_build_strips_server_fields_and_keeps_rule_with_no_checks():
     t = {
         "id": 1,
         "source": "x",
@@ -71,7 +71,8 @@ def test_build_strips_server_fields_and_drops_empty_checks():
         "rules": [{"type": "required_status_checks", "parameters": {}}],
     }
     assert "id" not in build_ruleset(t, ["lint"])
-    assert build_ruleset(t, [])["rules"] == []
+    kept = build_ruleset(t, [])["rules"][0]
+    assert kept["parameters"]["required_status_checks"] == []
 
 
 def test_derive_checks_only_pr_workflows(tmp_path: Path):

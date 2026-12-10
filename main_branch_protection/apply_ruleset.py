@@ -110,15 +110,11 @@ def derive_checks(workflow_dir, warn):
 def build_ruleset(template, checks):
     rs = json.loads(json.dumps(template))
     rs.pop("id", None), rs.pop("source", None), rs.pop("source_type", None)
-    if checks:
-        for rule in rs["rules"]:
-            if rule["type"] == "required_status_checks":
-                rule["parameters"]["required_status_checks"] = [
-                    {"context": c, "integration_id": GITHUB_ACTIONS_APP_ID}
-                    for c in checks
-                ]
-    else:
-        rs["rules"] = [r for r in rs["rules"] if r["type"] != "required_status_checks"]
+    for rule in rs["rules"]:
+        if rule["type"] == "required_status_checks":
+            rule["parameters"]["required_status_checks"] = [
+                {"context": c, "integration_id": GITHUB_ACTIONS_APP_ID} for c in checks
+            ]
     return rs
 
 
@@ -160,7 +156,9 @@ def main():
     else:
         checks = derive_checks(Path(".github/workflows"), warn)
     if not checks:
-        warn("no required status checks: the status check rule is left out")
+        warn(
+            "no required status checks: the rule stays, so branches must be up to date"
+        )
     rs = build_ruleset(
         json.loads(Path(args.template).read_text(encoding="utf-8")), checks
     )
