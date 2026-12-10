@@ -5,9 +5,9 @@ a checkout of the target repo; it derives the required status checks from the
 `pull_request` workflows in `.github/workflows`.
 
 ```bash
-pip install -e .
-python -m main_branch_protection --dry-run   # show the ruleset, change nothing
-python -m main_branch_protection             # create or update it
+pipx install .                         # or: pip install -e .
+main-branch-protection --dry-run       # show the ruleset, change nothing
+main-branch-protection                 # create or update it
 ```
 
 Needs the `gh` CLI logged in with admin rights on the repo. Options: `--repo

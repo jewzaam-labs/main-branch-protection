@@ -1,3 +1,4 @@
 from main_branch_protection.apply_ruleset import main
 
-main()
+if __name__ == "__main__":
+    main()

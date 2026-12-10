@@ -130,3 +130,15 @@ def test_gh_failure_names_the_call(monkeypatch):
     with pytest.raises(SystemExit) as e:
         ar.gh("api", "-X", "POST", "repos/o/r/rulesets")
     assert "repos/o/r/rulesets" in str(e.value)
+
+
+def test_console_script_target_resolves():
+    import tomllib
+    from importlib import import_module
+
+    root = Path(__file__).resolve().parent.parent
+    scripts = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"][
+        "scripts"
+    ]
+    module, func = scripts["main-branch-protection"].split(":")
+    assert callable(getattr(import_module(module), func))

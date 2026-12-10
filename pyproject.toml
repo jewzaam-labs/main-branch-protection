@@ -7,13 +7,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "main_branch_protection"
-version = "0.1.0"
+version = "0.1.1"
 description = "Apply the org branch protection ruleset to a GitHub repository"
 readme = "README.md"
 requires-python = ">=3.14"
 license = {file = "LICENSE"}
 authors = []
 dependencies = ["pyyaml>=6.0"]
+
+[project.scripts]
+main-branch-protection = "main_branch_protection.__main__:main"
 
 [project.optional-dependencies]
 dev = [
