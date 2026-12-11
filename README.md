@@ -22,6 +22,6 @@ FILE`.
 
 The template is `main_branch_protection/main-branch-protection.json`.
 
-The Dependabot GitHub App (id 29110) is a bypass actor, so it can push and
-rebase its own `dependabot/**` PR branches. Merging into main stays gated. The
-app must be installed on the repo for GitHub to accept the actor.
+The ruleset targets only the default branch. Other branches (including
+Dependabot's `dependabot/**` PR branches) are unprotected, so Dependabot can
+push and rebase them; merging into the default branch stays fully gated.
