@@ -4,9 +4,7 @@
   "enforcement": "active",
   "conditions": {
     "ref_name": {
-      "exclude": [
-        "refs/heads/dependabot/**"
-      ],
+      "exclude": [],
       "include": [
         "~ALL"
       ]
@@ -48,6 +46,11 @@
     }
   ],
   "bypass_actors": [
+    {
+      "actor_id": 29110,
+      "actor_type": "Integration",
+      "bypass_mode": "always"
+    },
     {
       "actor_id": null,
       "actor_type": "OrganizationAdmin",
