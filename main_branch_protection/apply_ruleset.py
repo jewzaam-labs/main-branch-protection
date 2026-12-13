@@ -6,8 +6,8 @@ are derived from the pull_request-triggered jobs in .github/workflows.
 
 Public repos merge through a merge queue (rebase) when every pull_request
 workflow also has a merge_group trigger; otherwise, and for private repos,
-branches must be up to date before merging. Repos whose plan has no rulesets
-are skipped, not failed.
+branches must be up to date before merging. Repos whose plan has no rulesets get a
+warning and an end-of-run summary on stderr; the run does not fail on them.
 
   main-branch-protection [--dry-run] [--checks "a,b"]    # repo of the cwd,
                                                          # workflows read locally
@@ -31,7 +31,7 @@ from pathlib import Path
 import yaml
 
 GITHUB_ACTIONS_APP_ID = 15368
-PLAN_LIMIT = "Upgrade to GitHub Pro"  # gh error text when rulesets are unavailable
+PLAN_LIMIT = ("403", "Upgrade to GitHub Pro")  # gh error when rulesets are unavailable
 MERGE_QUEUE_RULE = {
     "type": "merge_queue",
     "parameters": {
@@ -250,14 +250,14 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     if dry_run:
         if show_json:
             print(json.dumps(rs, indent=2))
-        return
+        return True
     try:
         existing = json.loads(gh("api", f"repos/{repo}/rulesets"))
     except GhError as e:
-        if PLAN_LIMIT not in str(e):
+        if not all(t in str(e) for t in PLAN_LIMIT):
             raise
-        print(f"skipped {repo}: plan does not support rulesets")
-        return
+        warn(f"{repo} is NOT protected: its plan does not support rulesets")
+        return False
     match = next((x for x in existing if x["name"] == rs["name"]), None)
     method, url = (
         ("PUT", f"repos/{repo}/rulesets/{match['id']}")
@@ -266,6 +266,7 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     )
     gh("api", "-X", method, url, "--input", "-", stdin=json.dumps(rs))
     print(f"{'updated' if match else 'created'} ruleset '{rs['name']}' on {repo}")
+    return True
 
 
 def main():
@@ -296,15 +297,23 @@ def main():
     template = json.loads(Path(args.template).read_text(encoding="utf-8"))
     try:
         if args.org:
-            failed = []
+            failed, unprotected = [], []
             for repo in org_repos(args.org, args.exclude):
                 try:
                     texts = remote_workflows(repo)
                     checks = derive_checks_from(texts, warn)
-                    apply_ruleset(repo, template, checks, texts, args.dry_run, False)
+                    if not apply_ruleset(
+                        repo, template, checks, texts, args.dry_run, False
+                    ):
+                        unprotected.append(repo)
                 except GhError as e:
                     print(f"FAILED {repo}: {e}", file=sys.stderr)
                     failed.append(repo)
+            if unprotected:
+                warn(
+                    f"{len(unprotected)} repo(s) unprotected (plan has no rulesets): "
+                    f"{', '.join(unprotected)}"
+                )
             if failed:
                 sys.exit(f"{len(failed)} repo(s) failed: {', '.join(failed)}")
             return
