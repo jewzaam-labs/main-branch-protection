@@ -270,6 +270,8 @@ def test_build_queue_replaces_strict_with_merge_queue():
 def test_queue_ready():
     assert ar.queue_ready({"a.yml": PR_WF, "r.yml": "on: push\njobs: {}\n"})
     assert not ar.queue_ready({"a.yml": PR_WF, "b.yml": PR_ONLY_WF})
+    assert not ar.queue_ready({})
+    assert not ar.queue_ready({"r.yml": "on: push" + chr(10) + "jobs: {}" + chr(10)})
 
 
 def _sweep(monkeypatch, capsys, repos, files, **kw):
@@ -302,7 +304,7 @@ def test_org_public_gets_queue_private_keeps_strict_and_plan_limit_skips(
     assert "merge_queue" in _rules(_written(calls, "o/pub"))
     assert "merge_queue" not in _rules(_written(calls, "o/priv"))
     assert "merge_queue" not in _rules(_written(calls, "o/nomg"))
-    assert "o/nomg: a pull_request workflow lacks merge_group" in err
+    assert "o/nomg: pull_request workflows missing or lack merge_group" in err
     assert "o/free is NOT protected" in err
     assert "1 repo(s) unprotected (plan has no rulesets): o/free" in err
     assert "FAILED" not in err

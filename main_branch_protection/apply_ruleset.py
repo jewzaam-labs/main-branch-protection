@@ -61,13 +61,15 @@ def triggers_on_pr(wf: dict) -> bool:
 
 
 def queue_ready(texts):
-    """True when every pull_request workflow also runs in the merge queue.
+    """True when there is a pull_request workflow and each one also runs in the
+    merge queue.
 
     A queued PR waits for its required checks on the merge_group event; a
     workflow without that trigger would never report and the merge would hang.
     """
-    wfs = (yaml.safe_load(t) or {} for t in texts.values())
-    return all(triggers_on(w, "merge_group") for w in wfs if triggers_on_pr(w))
+    wfs = [yaml.safe_load(t) or {} for t in texts.values()]
+    pr = [w for w in wfs if triggers_on_pr(w)]
+    return bool(pr) and all(triggers_on(w, "merge_group") for w in pr)
 
 
 def matrix_combos(matrix):
@@ -238,7 +240,7 @@ def use_queue(repo, texts, checks):
     if json.loads(gh("api", f"repos/{repo}")).get("private", True):
         return False
     if not queue_ready(texts):
-        warn(f"{repo}: a pull_request workflow lacks merge_group, no merge queue")
+        warn(f"{repo}: pull_request workflows missing or lack merge_group, no queue")
         return False
     return True
 
