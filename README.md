@@ -35,4 +35,5 @@ is only enabled when every `pull_request` workflow also has a `merge_group`
 trigger (otherwise queued PRs never get their checks); a repo that lacks it
 gets a warning and keeps the up-to-date requirement. Private repos always keep
 it: merge queue needs a public repo or Enterprise Cloud. Repos on a plan
-without rulesets (private repos on Free) are reported as `skipped`, not failed.
+without rulesets (private repos on Free) cannot be protected: they are listed in a
+warning and a summary on stderr, and the run still exits 0.

@@ -303,7 +303,8 @@ def test_org_public_gets_queue_private_keeps_strict_and_plan_limit_skips(
     assert "merge_queue" not in _rules(_written(calls, "o/priv"))
     assert "merge_queue" not in _rules(_written(calls, "o/nomg"))
     assert "o/nomg: a pull_request workflow lacks merge_group" in err
-    assert "skipped o/free: plan does not support rulesets" in out
+    assert "o/free is NOT protected" in err
+    assert "1 repo(s) unprotected (plan has no rulesets): o/free" in err
     assert "FAILED" not in err
 
 
