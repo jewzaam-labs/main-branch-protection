@@ -229,9 +229,12 @@ def org_repos(org, exclude):
     return [r for r in out.split() if r.split("/", 1)[1] not in skip]
 
 
-def use_queue(repo, texts):
-    """Merge queue needs a public org repo and merge_group triggers; otherwise
-    keep the up-to-date requirement so the repo is never left unmergeable."""
+def use_queue(repo, texts, checks):
+    """Merge queue needs a public org repo, required checks to run on the
+    queued result, and merge_group triggers; otherwise keep the up-to-date
+    requirement so the repo is never left unmergeable or less protected."""
+    if not checks:
+        return False
     if json.loads(gh("api", f"repos/{repo}")).get("private", True):
         return False
     if not queue_ready(texts):
@@ -244,7 +247,7 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     """Create or update the ruleset on one repo."""
     if not checks:
         warn(f"{repo}: no required status checks, branches must still be up to date")
-    queue = use_queue(repo, texts)
+    queue = use_queue(repo, texts, checks)
     rs = build_ruleset(template, checks, queue)
     print(f"{repo}: checks = {checks}, merge queue = {queue}")
     if dry_run:

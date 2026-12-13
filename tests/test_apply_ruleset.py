@@ -312,3 +312,11 @@ def test_other_ruleset_errors_still_fail(monkeypatch, capsys):
     files = {"o/a": {"ci.yml": PR_WF}}
     with pytest.raises(SystemExit):
         _sweep(monkeypatch, capsys, ["o/a"], files, fail={"o/a"})
+
+
+def test_no_required_checks_keeps_up_to_date_requirement(monkeypatch, capsys):
+    files = {"o/nochecks": {"r.yml": "on: push" + chr(10) + "jobs: {}" + chr(10)}}
+    calls, (out, err) = _sweep(monkeypatch, capsys, ["o/nochecks"], files)
+    rules = _rules(_written(calls, "o/nochecks"))
+    assert "merge_queue" not in rules
+    assert rules["required_status_checks"]["strict_required_status_checks_policy"]
