@@ -4,6 +4,11 @@
 Needs the `gh` CLI logged in with admin on the repo(s). Required status checks
 are derived from the pull_request-triggered jobs in .github/workflows.
 
+Public repos merge through a merge queue (rebase) when every pull_request
+workflow also has a merge_group trigger; otherwise, and for private repos,
+branches must be up to date before merging. Repos whose plan has no rulesets
+are skipped, not failed.
+
   main-branch-protection [--dry-run] [--checks "a,b"]    # repo of the cwd,
                                                          # workflows read locally
   main-branch-protection --repo OWNER/NAME ...           # workflows read via API
@@ -26,16 +31,43 @@ from pathlib import Path
 import yaml
 
 GITHUB_ACTIONS_APP_ID = 15368
+PLAN_LIMIT = "Upgrade to GitHub Pro"  # gh error text when rulesets are unavailable
+MERGE_QUEUE_RULE = {
+    "type": "merge_queue",
+    "parameters": {
+        "check_response_timeout_minutes": 60,
+        "grouping_strategy": "ALLGREEN",
+        "max_entries_to_build": 5,
+        "max_entries_to_merge": 5,
+        "merge_method": "REBASE",
+        "min_entries_to_merge": 1,
+        "min_entries_to_merge_wait_minutes": 0,
+    },
+}
 HERE = Path(__file__).resolve().parent
 
 
-def triggers_on_pr(wf: dict) -> bool:
+def triggers_on(wf: dict, event: str) -> bool:
     on = wf.get("on", wf.get(True))  # YAML 1.1 parses the key `on` as boolean True
     if isinstance(on, str):
-        return on == "pull_request"
+        return on == event
     if isinstance(on, list):
-        return "pull_request" in on
-    return isinstance(on, dict) and "pull_request" in on
+        return event in on
+    return isinstance(on, dict) and event in on
+
+
+def triggers_on_pr(wf: dict) -> bool:
+    return triggers_on(wf, "pull_request")
+
+
+def queue_ready(texts):
+    """True when every pull_request workflow also runs in the merge queue.
+
+    A queued PR waits for its required checks on the merge_group event; a
+    workflow without that trigger would never report and the merge would hang.
+    """
+    wfs = (yaml.safe_load(t) or {} for t in texts.values())
+    return all(triggers_on(w, "merge_group") for w in wfs if triggers_on_pr(w))
 
 
 def matrix_combos(matrix):
@@ -109,11 +141,13 @@ def derive_checks_from(texts, warn):
     return list(dict.fromkeys(checks))
 
 
-def derive_checks(workflow_dir, warn):
+def local_workflows(workflow_dir):
     files = list(workflow_dir.glob("*.yml")) + list(workflow_dir.glob("*.yaml"))
-    return derive_checks_from(
-        {f.name: f.read_text(encoding="utf-8") for f in files}, warn
-    )
+    return {f.name: f.read_text(encoding="utf-8") for f in files}
+
+
+def derive_checks(workflow_dir, warn):
+    return derive_checks_from(local_workflows(workflow_dir), warn)
 
 
 def remote_workflows(repo):
@@ -136,7 +170,10 @@ def remote_workflows(repo):
     return texts
 
 
-def build_ruleset(template, checks):
+def build_ruleset(template, checks, queue=False):
+    """Fill in the checks; with `queue`, merge through a queue instead of
+    requiring PR branches to be up to date (the queue validates against the
+    current base branch itself)."""
     rs = json.loads(json.dumps(template))
     rs.pop("id", None), rs.pop("source", None), rs.pop("source_type", None)
     for rule in rs["rules"]:
@@ -144,6 +181,10 @@ def build_ruleset(template, checks):
             rule["parameters"]["required_status_checks"] = [
                 {"context": c, "integration_id": GITHUB_ACTIONS_APP_ID} for c in checks
             ]
+            if queue:
+                rule["parameters"]["strict_required_status_checks_policy"] = False
+    if queue:
+        rs["rules"].append(json.loads(json.dumps(MERGE_QUEUE_RULE)))
     return rs
 
 
@@ -188,17 +229,35 @@ def org_repos(org, exclude):
     return [r for r in out.split() if r.split("/", 1)[1] not in skip]
 
 
-def apply_ruleset(repo, template, checks, dry_run, show_json):
+def use_queue(repo, texts):
+    """Merge queue needs a public org repo and merge_group triggers; otherwise
+    keep the up-to-date requirement so the repo is never left unmergeable."""
+    if json.loads(gh("api", f"repos/{repo}")).get("private", True):
+        return False
+    if not queue_ready(texts):
+        warn(f"{repo}: a pull_request workflow lacks merge_group, no merge queue")
+        return False
+    return True
+
+
+def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     """Create or update the ruleset on one repo."""
     if not checks:
         warn(f"{repo}: no required status checks, branches must still be up to date")
-    rs = build_ruleset(template, checks)
-    print(f"{repo}: checks = {checks}")
+    queue = use_queue(repo, texts)
+    rs = build_ruleset(template, checks, queue)
+    print(f"{repo}: checks = {checks}, merge queue = {queue}")
     if dry_run:
         if show_json:
             print(json.dumps(rs, indent=2))
         return
-    existing = json.loads(gh("api", f"repos/{repo}/rulesets"))
+    try:
+        existing = json.loads(gh("api", f"repos/{repo}/rulesets"))
+    except GhError as e:
+        if PLAN_LIMIT not in str(e):
+            raise
+        print(f"skipped {repo}: plan does not support rulesets")
+        return
     match = next((x for x in existing if x["name"] == rs["name"]), None)
     method, url = (
         ("PUT", f"repos/{repo}/rulesets/{match['id']}")
@@ -240,8 +299,9 @@ def main():
             failed = []
             for repo in org_repos(args.org, args.exclude):
                 try:
-                    checks = derive_checks_from(remote_workflows(repo), warn)
-                    apply_ruleset(repo, template, checks, args.dry_run, False)
+                    texts = remote_workflows(repo)
+                    checks = derive_checks_from(texts, warn)
+                    apply_ruleset(repo, template, checks, texts, args.dry_run, False)
                 except GhError as e:
                     print(f"FAILED {repo}: {e}", file=sys.stderr)
                     failed.append(repo)
@@ -255,13 +315,16 @@ def main():
                 "nameWithOwner"
             ]
         )
+        texts = (
+            local_workflows(Path(".github/workflows"))
+            if local
+            else remote_workflows(repo)
+        )
         if args.checks is not None:
             checks = [c.strip() for c in args.checks.split(",") if c.strip()]
-        elif local:
-            checks = derive_checks(Path(".github/workflows"), warn)
         else:
-            checks = derive_checks_from(remote_workflows(repo), warn)
-        apply_ruleset(repo, template, checks, args.dry_run, True)
+            checks = derive_checks_from(texts, warn)
+        apply_ruleset(repo, template, checks, texts, args.dry_run, True)
     except GhError as e:
         sys.exit(str(e))
 

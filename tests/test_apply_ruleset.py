@@ -91,7 +91,12 @@ def test_derive_checks_only_pr_workflows(tmp_path: Path):
 def _fake_gh(calls: list, existing: list):
     def run(cmd, **kw):
         calls.append((cmd, kw.get("input")))
-        out = json.dumps(existing) if cmd[2].endswith("/rulesets") else "{}"
+        if "/contents/" in cmd[2]:
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 404 Not Found")
+        if cmd[2].endswith("/rulesets"):
+            out = json.dumps(existing)
+        else:
+            out = json.dumps({"private": False})
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
     return run
@@ -122,7 +127,7 @@ def test_main_dry_run_changes_nothing(monkeypatch, capsys):
         sys, "argv", ["x", "--repo", "o/r", "--checks", "", "--dry-run"]
     )
     ar.main()
-    assert calls == []
+    assert not any("-X" in c for c, _ in calls)  # reads only
     assert "no required status checks" in capsys.readouterr().err
 
 
@@ -148,10 +153,11 @@ def test_console_script_target_resolves():
     assert callable(getattr(import_module(module), func))
 
 
-PR_WF = "on: pull_request\njobs:\n  lint: {}\n"
+PR_WF = "on: [pull_request, merge_group]\njobs:\n  lint: {}\n"
+PR_ONLY_WF = "on: pull_request\njobs:\n  lint: {}\n"
 
 
-def _fake_api(repos, files, calls, fail=()):
+def _fake_api(repos, files, calls, fail=(), private=(), no_plan=()):
     """Route gh calls: org listing, workflow listing/raw, rulesets, writes."""
 
     def run(cmd, **kw):
@@ -163,6 +169,9 @@ def _fake_api(repos, files, calls, fail=()):
             return subprocess.CompletedProcess(cmd, 1, "", "HTTP 403 locked")
         if url.startswith("orgs/"):
             return subprocess.CompletedProcess(cmd, 0, "\n".join(repos), "")
+        if url == f"repos/{repo}":
+            body = json.dumps({"private": repo in private})
+            return subprocess.CompletedProcess(cmd, 0, body, "")
         if "/contents/.github/workflows/" in url:
             text = files[repo][url.rsplit("/", 1)[1]]
             return subprocess.CompletedProcess(cmd, 0, text, "")
@@ -174,6 +183,9 @@ def _fake_api(repos, files, calls, fail=()):
                 for n in files[repo]
             ]
             return subprocess.CompletedProcess(cmd, 0, json.dumps(names), "")
+        if url.endswith("/rulesets") and repo in no_plan:
+            msg = "HTTP 403 Upgrade to GitHub Pro or make this repository public"
+            return subprocess.CompletedProcess(cmd, 1, "", msg)
         if url.endswith("/rulesets") and "-X" not in args:
             return subprocess.CompletedProcess(cmd, 0, "[]", "")
         return subprocess.CompletedProcess(cmd, 0, "{}", "")
@@ -232,8 +244,70 @@ def test_version_unknown_when_not_installed(monkeypatch):
         raise PackageNotFoundError(name)
 
     monkeypatch.setattr(ar, "version", missing)
+    monkeypatch.setattr(ar.subprocess, "run", _fake_gh([], []))
     monkeypatch.setattr(
         sys, "argv", ["x", "--dry-run", "--repo", "o/r", "--checks", ""]
     )
     ar.main()  # a missing package must not break the normal path
     assert ar.package_version() == "unknown"
+
+
+def _rules(body):
+    return {r["type"]: r.get("parameters") for r in body["rules"]}
+
+
+def test_build_queue_replaces_strict_with_merge_queue():
+    t = json.loads(ar.HERE.joinpath("main-branch-protection.json").read_text("utf-8"))
+    plain = _rules(build_ruleset(t, ["a"]))
+    queued = _rules(build_ruleset(t, ["a"], queue=True))
+    assert plain["required_status_checks"]["strict_required_status_checks_policy"]
+    assert "merge_queue" not in plain
+    assert not queued["required_status_checks"]["strict_required_status_checks_policy"]
+    assert queued["merge_queue"]["merge_method"] == "REBASE"
+    assert queued["pull_request"]["allowed_merge_methods"] == ["rebase"]
+
+
+def test_queue_ready():
+    assert ar.queue_ready({"a.yml": PR_WF, "r.yml": "on: push\njobs: {}\n"})
+    assert not ar.queue_ready({"a.yml": PR_WF, "b.yml": PR_ONLY_WF})
+
+
+def _sweep(monkeypatch, capsys, repos, files, **kw):
+    calls: list = []
+    monkeypatch.setattr(ar.subprocess, "run", _fake_api(repos, files, calls, **kw))
+    monkeypatch.setattr(sys, "argv", ["x", "--org", "o"])
+    ar.main()
+    return calls, capsys.readouterr()
+
+
+def _written(calls, repo):
+    return next(
+        json.loads(i) for a, i in calls if i and f"repos/{repo}/rulesets" in " ".join(a)
+    )
+
+
+def test_org_public_gets_queue_private_keeps_strict_and_plan_limit_skips(
+    monkeypatch, capsys
+):
+    files = {r: {"ci.yml": PR_WF} for r in ("o/pub", "o/priv", "o/free")}
+    files["o/nomg"] = {"ci.yml": PR_ONLY_WF}
+    calls, (out, err) = _sweep(
+        monkeypatch,
+        capsys,
+        list(files),
+        files,
+        private={"o/priv", "o/free"},
+        no_plan={"o/free"},
+    )
+    assert "merge_queue" in _rules(_written(calls, "o/pub"))
+    assert "merge_queue" not in _rules(_written(calls, "o/priv"))
+    assert "merge_queue" not in _rules(_written(calls, "o/nomg"))
+    assert "o/nomg: a pull_request workflow lacks merge_group" in err
+    assert "skipped o/free: plan does not support rulesets" in out
+    assert "FAILED" not in err
+
+
+def test_other_ruleset_errors_still_fail(monkeypatch, capsys):
+    files = {"o/a": {"ci.yml": PR_WF}}
+    with pytest.raises(SystemExit):
+        _sweep(monkeypatch, capsys, ["o/a"], files, fail={"o/a"})

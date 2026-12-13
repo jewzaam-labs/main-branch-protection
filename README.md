@@ -25,3 +25,14 @@ The template is `main_branch_protection/main-branch-protection.json`.
 The ruleset targets only the default branch. Other branches (including
 Dependabot's `dependabot/**` PR branches) are unprotected, so Dependabot can
 push and rebase them; merging into the default branch stays fully gated.
+
+## Merge queue
+
+Public repos merge through a merge queue (method `rebase`, `ALLGREEN`), so PRs
+never need a manual rebase and every merge is validated against the current
+base branch; "require branches to be up to date" is turned off there. The queue
+is only enabled when every `pull_request` workflow also has a `merge_group`
+trigger (otherwise queued PRs never get their checks); a repo that lacks it
+gets a warning and keeps the up-to-date requirement. Private repos always keep
+it: merge queue needs a public repo or Enterprise Cloud. Repos on a plan
+without rulesets (private repos on Free) are reported as `skipped`, not failed.
