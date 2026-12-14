@@ -177,7 +177,8 @@ def _fake_api(repos, files, calls, fail=(), private=(), no_plan=()):
             return subprocess.CompletedProcess(cmd, 0, text, "")
         if url.endswith("/contents/.github/workflows"):
             if repo not in files:
-                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 404 Not Found")
+                msg = "gh: This repository is empty. (HTTP 404)"
+                return subprocess.CompletedProcess(cmd, 1, "", msg)
             names = [
                 {"type": "file", "name": n, "path": f".github/workflows/{n}"}
                 for n in files[repo]
@@ -322,3 +323,8 @@ def test_no_required_checks_keeps_up_to_date_requirement(monkeypatch, capsys):
     rules = _rules(_written(calls, "o/nochecks"))
     assert "merge_queue" not in rules
     assert rules["required_status_checks"]["strict_required_status_checks_policy"]
+
+
+def test_empty_repo_is_not_a_failure(monkeypatch, capsys):
+    calls, (out, err) = _sweep(monkeypatch, capsys, ["o/empty"], {})
+    assert "o/empty: checks = []" in out and "FAILED" not in err

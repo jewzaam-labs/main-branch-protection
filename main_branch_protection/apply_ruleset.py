@@ -157,7 +157,7 @@ def remote_workflows(repo):
     try:
         listing = json.loads(gh("api", f"repos/{repo}/contents/.github/workflows"))
     except GhError as e:
-        if "Not Found" in str(e):
+        if "HTTP 404" in str(e):  # no workflows dir, or an empty repo
             return {}
         raise
     texts = {}
