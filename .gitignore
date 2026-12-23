@@ -4,3 +4,16 @@ __pycache__/
 .coverage
 .mypy_cache/
 .pytest_cache/
+*.py[cod]
+dist/
+build/
+.eggs/
+htmlcov/
+mutants/
+.mutmut-cache
+venv/
+.vscode/
+.idea/
+.worktrees/
+.tmp-*/
+Findings-*
