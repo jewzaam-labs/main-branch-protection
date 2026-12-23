@@ -15,12 +15,19 @@ main-branch-protection --org ORG [--exclude a,b]  # sweep an org
 Needs the `gh` CLI logged in with admin rights on the repo. `--repo` and `--org`
 need no local checkout. `--org` covers every non-archived repo, keeps going past
 failures (for example private repos on a plan without rulesets) and exits non-zero
-with the list of failed repos; `--checks` cannot be used with it. Options: `--repo
-OWNER/NAME`, `--checks "a,b"` (replaces the derived list, for jobs that cannot
-be expanded: reusable workflows, dynamic matrices), `--template
-FILE`.
+with the list of failed repos.
 
-The template is `main_branch_protection/main-branch-protection.json`.
+| Option | Description |
+|--------|-------------|
+| `--dry-run` | Print the ruleset, change nothing. |
+| `--repo OWNER/NAME` | Target this repo; workflows are read via the API. |
+| `--org ORG` | Apply to every non-archived repo of the org. Cannot be combined with `--repo` or `--checks`. |
+| `--exclude a,b` | With `--org`: repo names to skip. |
+| `--checks "a,b"` | Replace the derived check list (for jobs that cannot be expanded: reusable workflows, dynamic matrices). |
+| `--template FILE` | Ruleset template JSON file. |
+| `--version` | Print the version. |
+
+The default template is [main-branch-protection.json](main_branch_protection/main-branch-protection.json).
 
 The ruleset targets only the default branch. Other branches (including
 Dependabot's `dependabot/**` PR branches) are unprotected, so Dependabot can
