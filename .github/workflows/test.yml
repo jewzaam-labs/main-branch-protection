@@ -29,4 +29,6 @@ jobs:
         run: make install-dev PY_SYS=python
 
       - name: Run tests with coverage
+        env:
+          MAIN_BRANCH_PROTECTION_REQUIRE_TOOLS: "1"
         run: make test-coverage
