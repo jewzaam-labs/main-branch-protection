@@ -37,3 +37,6 @@ include = ["main_branch_protection*"]
 
 [tool.setuptools.package-data]
 main_branch_protection = ["*.json"]
+
+[tool.black]
+target-version = ["py314"]
