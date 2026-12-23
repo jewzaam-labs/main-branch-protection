@@ -36,3 +36,6 @@ jobs:
 
       - name: Type check
         run: make test-typecheck
+
+      - name: Complexity
+        run: make test-complexity

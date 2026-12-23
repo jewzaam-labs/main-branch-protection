@@ -72,6 +72,25 @@ def queue_ready(texts):
     return bool(pr) and all(triggers_on(w, "merge_group") for w in pr)
 
 
+def _apply_excludes(combos, excludes):
+    for ex in excludes:
+        combos = [c for c in combos if not all(c.get(k) == v for k, v in ex.items())]
+    return combos
+
+
+def _apply_includes(combos, includes, axes):
+    for inc in includes:
+        shared = [
+            c for c in combos if all(c.get(k) == v for k, v in inc.items() if k in axes)
+        ]
+        if shared:
+            for c in shared:
+                c.update(inc)
+        else:
+            combos.append(dict(inc))
+    return combos
+
+
 def matrix_combos(matrix):
     """Expand list axes minus `exclude`, plus `include` rows.
 
@@ -85,18 +104,24 @@ def matrix_combos(matrix):
         if axes
         else []
     )
-    for ex in matrix.get("exclude") or []:
-        combos = [c for c in combos if not all(c.get(k) == v for k, v in ex.items())]
-    for inc in matrix.get("include") or []:
-        shared = [
-            c for c in combos if all(c.get(k) == v for k, v in inc.items() if k in axes)
+    combos = _apply_excludes(combos, matrix.get("exclude") or [])
+    return _apply_includes(combos, matrix.get("include") or [], axes)
+
+
+def _matrix_names(name, combos):
+    if "${{" in name:
+        return [
+            re.sub(
+                r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}",
+                lambda m: str(c.get(m.group(1), "")),
+                name,
+            )
+            for c in combos
         ]
-        if shared:
-            for c in shared:
-                c.update(inc)
-        else:
-            combos.append(dict(inc))
-    return combos
+    # GitHub's default matrix job name: "<name> (<value1>, <value2>, ...)"
+    return [f"{name} ({', '.join(str(v) for v in c.values())})" for c in combos] or [
+        name
+    ]
 
 
 def job_checks(job_id, job, warn):
@@ -116,19 +141,7 @@ def job_checks(job_id, job, warn):
     if combos is None:
         warn(f"job '{job_id}' has a dynamic matrix axis: skipped, use --checks")
         return []
-    if "${{" in name:
-        return [
-            re.sub(
-                r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}",
-                lambda m: str(c.get(m.group(1), "")),
-                name,
-            )
-            for c in combos
-        ]
-    # GitHub's default matrix job name: "<name> (<value1>, <value2>, ...)"
-    return [f"{name} ({', '.join(str(v) for v in c.values())})" for c in combos] or [
-        name
-    ]
+    return _matrix_names(name, combos)
 
 
 def derive_checks_from(texts, warn):
@@ -199,7 +212,7 @@ def package_version():
 
 
 def warn(msg):
-    print(f"warning: {msg}", file=sys.stderr)
+    print(f"Warning: {msg}", file=sys.stderr)
 
 
 class GhError(Exception):
@@ -245,6 +258,17 @@ def use_queue(repo, texts, checks):
     return True
 
 
+def _list_rulesets(repo):
+    """The repo's rulesets, or None (with a warning) when its plan has none."""
+    try:
+        return json.loads(gh("api", f"repos/{repo}/rulesets"))
+    except GhError as e:
+        if not all(t in str(e) for t in PLAN_LIMIT):
+            raise
+        warn(f"{repo} is NOT protected: its plan does not support rulesets")
+        return None
+
+
 def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     """Create or update the ruleset on one repo."""
     if not checks:
@@ -256,12 +280,8 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
         if show_json:
             print(json.dumps(rs, indent=2))
         return True
-    try:
-        existing = json.loads(gh("api", f"repos/{repo}/rulesets"))
-    except GhError as e:
-        if not all(t in str(e) for t in PLAN_LIMIT):
-            raise
-        warn(f"{repo} is NOT protected: its plan does not support rulesets")
+    existing = _list_rulesets(repo)
+    if existing is None:
         return False
     match = next((x for x in existing if x["name"] == rs["name"]), None)
     method, url = (
@@ -274,7 +294,7 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     return True
 
 
-def main():
+def _parse_args():
     ap = argparse.ArgumentParser(
         prog="main-branch-protection",
         description=__doc__,
@@ -294,51 +314,61 @@ def main():
     ap.add_argument(
         "--checks", help="comma-separated status checks, replaces the derived list"
     )
-    ap.add_argument("--template", default=str(HERE / "main-branch-protection.json"))
+    ap.add_argument(
+        "--template",
+        default=str(HERE / "main-branch-protection.json"),
+        help="ruleset template JSON file",
+    )
     args = ap.parse_args()
     if args.org and (args.repo or args.checks is not None):
         ap.error("--org cannot be combined with --repo or --checks")
+    return args
 
+
+def _run_org(args, template):
+    failed, unprotected = [], []
+    for repo in org_repos(args.org, args.exclude):
+        try:
+            texts = remote_workflows(repo)
+            checks = derive_checks_from(texts, warn)
+            if not apply_ruleset(repo, template, checks, texts, args.dry_run, False):
+                unprotected.append(repo)
+        except GhError as e:
+            print(f"FAILED {repo}: {e}", file=sys.stderr)
+            failed.append(repo)
+    if unprotected:
+        warn(
+            f"{len(unprotected)} repo(s) unprotected (plan has no rulesets): "
+            f"{', '.join(unprotected)}"
+        )
+    if failed:
+        sys.exit(f"{len(failed)} repo(s) failed: {', '.join(failed)}")
+
+
+def _run_single(args, template):
+    local = not args.repo
+    repo = (
+        args.repo
+        or json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
+    )
+    texts = (
+        local_workflows(Path(".github/workflows")) if local else remote_workflows(repo)
+    )
+    if args.checks is not None:
+        checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+    else:
+        checks = derive_checks_from(texts, warn)
+    apply_ruleset(repo, template, checks, texts, args.dry_run, True)
+
+
+def main():
+    args = _parse_args()
     template = json.loads(Path(args.template).read_text(encoding="utf-8"))
     try:
         if args.org:
-            failed, unprotected = [], []
-            for repo in org_repos(args.org, args.exclude):
-                try:
-                    texts = remote_workflows(repo)
-                    checks = derive_checks_from(texts, warn)
-                    if not apply_ruleset(
-                        repo, template, checks, texts, args.dry_run, False
-                    ):
-                        unprotected.append(repo)
-                except GhError as e:
-                    print(f"FAILED {repo}: {e}", file=sys.stderr)
-                    failed.append(repo)
-            if unprotected:
-                warn(
-                    f"{len(unprotected)} repo(s) unprotected (plan has no rulesets): "
-                    f"{', '.join(unprotected)}"
-                )
-            if failed:
-                sys.exit(f"{len(failed)} repo(s) failed: {', '.join(failed)}")
-            return
-        local = not args.repo
-        repo = (
-            args.repo
-            or json.loads(gh("repo", "view", "--json", "nameWithOwner"))[
-                "nameWithOwner"
-            ]
-        )
-        texts = (
-            local_workflows(Path(".github/workflows"))
-            if local
-            else remote_workflows(repo)
-        )
-        if args.checks is not None:
-            checks = [c.strip() for c in args.checks.split(",") if c.strip()]
+            _run_org(args, template)
         else:
-            checks = derive_checks_from(texts, warn)
-        apply_ruleset(repo, template, checks, texts, args.dry_run, True)
+            _run_single(args, template)
     except GhError as e:
         sys.exit(str(e))
 
