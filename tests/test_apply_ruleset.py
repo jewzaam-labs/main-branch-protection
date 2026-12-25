@@ -88,6 +88,24 @@ def test_derive_checks_only_pr_workflows(tmp_path: Path):
     assert derive_checks(tmp_path, print) == ["lint", "t (1)", "t (2)"]
 
 
+def test_review_event_workflow_is_not_a_required_check(tmp_path: Path):
+    # automated-review runs on pull_request_review, so it is never derived
+    # and the ruleset can be applied before repos delete the workflow.
+    (tmp_path / "automated-review.yml").write_text(
+        "on:\n  pull_request_review:\n    types: [submitted]\n"
+        "jobs:\n  automated-review: {}\n"
+    )
+    assert derive_checks(tmp_path, print) == []
+
+
+def test_template_requires_thread_resolution():
+    template = json.loads(
+        (Path(ar.__file__).parent / "main-branch-protection.json").read_text()
+    )
+    pr = next(r for r in template["rules"] if r["type"] == "pull_request")
+    assert pr["parameters"]["required_review_thread_resolution"] is True
+
+
 def _fake_gh(calls: list, existing: list):
     def run(cmd, **kw):
         calls.append((cmd, kw.get("input")))

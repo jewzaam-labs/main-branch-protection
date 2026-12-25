@@ -29,6 +29,9 @@ with the list of failed repos.
 
 The default template is [main-branch-protection.json](main_branch_protection/main-branch-protection.json).
 
+The template requires conversation resolution: every review thread must be resolved before merge.
+Only `pull_request` workflows become required checks, so a `pull_request_review` workflow such as the retired `automated-review` is never required.
+
 The ruleset targets only the default branch. Other branches (including
 Dependabot's `dependabot/**` PR branches) are unprotected, so Dependabot can
 push and rebase them; merging into the default branch stays fully gated.
