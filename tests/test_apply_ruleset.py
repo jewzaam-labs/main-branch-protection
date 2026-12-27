@@ -188,7 +188,14 @@ def _fake_api(repos, files, calls, fail=(), private=(), no_plan=()):
         if url.startswith(("orgs/", "user/")):
             return subprocess.CompletedProcess(cmd, 0, "\n".join(repos), "")
         if url == f"repos/{repo}":
-            body = json.dumps({"private": repo in private})
+            body = json.dumps(
+                {
+                    "private": repo in private,
+                    "owner": {
+                        "type": "User" if repo.startswith("me/") else "Organization"
+                    },
+                }
+            )
             return subprocess.CompletedProcess(cmd, 0, body, "")
         if "/contents/.github/workflows/" in url:
             text = files[repo][url.rsplit("/", 1)[1]]
@@ -380,3 +387,24 @@ def test_no_required_checks_keeps_up_to_date_requirement(monkeypatch, capsys):
 def test_empty_repo_is_not_a_failure(monkeypatch, capsys):
     calls, (out, err) = _sweep(monkeypatch, capsys, ["o/empty"], {})
     assert "o/empty: checks = []" in out and "FAILED" not in err
+
+
+def test_personal_repo_swaps_org_admin_bypass():
+    tpl = json.loads((ar.HERE / "main-branch-protection.json").read_text())
+    assert (
+        ar.build_ruleset(tpl, [])["bypass_actors"][0]["actor_type"]
+        == "OrganizationAdmin"
+    )
+    rs = ar.build_ruleset(tpl, [], personal=True)
+    assert rs["bypass_actors"][0]["actor_type"] == "RepositoryRole"
+
+
+def test_gh_error_includes_stdout_body(monkeypatch):
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(
+            cmd, 1, '{"errors":["boom"]}', "gh: Validation Failed (HTTP 422)"
+        )
+
+    monkeypatch.setattr(ar.subprocess, "run", run)
+    with pytest.raises(ar.GhError, match="boom"):
+        ar.gh("api", "x")
