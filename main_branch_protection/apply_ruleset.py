@@ -47,6 +47,11 @@ MERGE_QUEUE_RULE = {
         "min_entries_to_merge_wait_minutes": 0,
     },
 }
+# OrganizationAdmin bypass is rejected on user-owned repos ("ruleset source must
+# be in an organization"); repo admins bypass instead.
+PERSONAL_BYPASS = [
+    {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}
+]
 HERE = Path(__file__).resolve().parent
 
 
@@ -188,12 +193,14 @@ def remote_workflows(repo):
     return texts
 
 
-def build_ruleset(template, checks, queue=False):
+def build_ruleset(template, checks, queue=False, personal=False):
     """Fill in the checks; with `queue`, merge through a queue instead of
     requiring PR branches to be up to date (the queue validates against the
     current base branch itself)."""
     rs = json.loads(json.dumps(template))
     rs.pop("id", None), rs.pop("source", None), rs.pop("source_type", None)
+    if personal:
+        rs["bypass_actors"] = json.loads(json.dumps(PERSONAL_BYPASS))
     for rule in rs["rules"]:
         if rule["type"] == "required_status_checks":
             rule["parameters"]["required_status_checks"] = [
@@ -231,7 +238,9 @@ def gh(*args, stdin=None):
         timeout=60,
     )
     if r.returncode:
-        raise GhError(f"gh {' '.join(args)} failed: {r.stderr.strip()}")
+        # gh prints the API's JSON error body (the actual reason) on stdout
+        detail = " ".join(x.strip() for x in (r.stderr, r.stdout) if x.strip())
+        raise GhError(f"gh {' '.join(args)} failed: {detail}")
     return r.stdout
 
 
@@ -297,7 +306,9 @@ def apply_ruleset(repo, template, checks, texts, dry_run, show_json):
     if not checks:
         warn(f"{repo}: no required status checks, branches must still be up to date")
     queue = use_queue(repo, texts, checks)
-    rs = build_ruleset(template, checks, queue)
+    owner = json.loads(gh("api", f"repos/{repo}")).get("owner", {})
+    personal = owner.get("type") == "User"
+    rs = build_ruleset(template, checks, queue, personal)
     print(f"{repo}: checks = {checks}, merge queue = {queue}")
     if dry_run:
         if show_json:
