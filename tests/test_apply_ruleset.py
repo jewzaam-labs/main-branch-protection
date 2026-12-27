@@ -408,3 +408,11 @@ def test_gh_error_includes_stdout_body(monkeypatch):
     monkeypatch.setattr(ar.subprocess, "run", run)
     with pytest.raises(ar.GhError, match="boom"):
         ar.gh("api", "x")
+
+
+def test_public_personal_repo_gets_no_merge_queue(monkeypatch, capsys):
+    files = {"me/a": {"ci.yml": PR_WF}}
+    monkeypatch.setattr(ar.subprocess, "run", _fake_api([], files, []))
+    monkeypatch.setattr(sys, "argv", ["x", "--repo", "me/a", "--dry-run"])
+    ar.main()
+    assert "merge queue = False" in capsys.readouterr().out

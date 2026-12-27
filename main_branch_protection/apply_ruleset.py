@@ -282,7 +282,10 @@ def use_queue(repo, texts, checks):
     requirement so the repo is never left unmergeable or less protected."""
     if not checks:
         return False
-    if json.loads(gh("api", f"repos/{repo}")).get("private", True):
+    info = json.loads(gh("api", f"repos/{repo}"))
+    if info.get("private", True):
+        return False
+    if info.get("owner", {}).get("type") == "User":  # merge_queue is org-only (422)
         return False
     if not queue_ready(texts):
         warn(f"{repo}: pull_request workflows missing or lack merge_group, no queue")
