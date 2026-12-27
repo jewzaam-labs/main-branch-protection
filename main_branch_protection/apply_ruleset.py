@@ -13,10 +13,13 @@ warning and an end-of-run summary on stderr; the run does not fail on them.
                                                          # workflows read locally
   main-branch-protection --repo OWNER/NAME ...           # workflows read via API
   main-branch-protection --org ORG [--exclude a,b] ...   # every non-archived repo
+  main-branch-protection --user USER [--exclude a,b] ... # every non-archived,
+                                                         # non-fork repo USER owns
 
---repo and --org need no checkout: workflows come from the default branch via
-the GitHub API. --checks replaces the derived list (use it for jobs this script
-cannot expand); it cannot be combined with --org.
+--repo, --org and --user need no checkout: workflows come from the default
+branch via the GitHub API. --checks replaces the derived list (use it for jobs
+this script cannot expand); it cannot be combined with --org or --user. --user
+lists the repos of the authenticated gh account, so USER must be that login.
 """
 
 import argparse
@@ -244,6 +247,26 @@ def org_repos(org, exclude):
     return [r for r in out.split() if r.split("/", 1)[1] not in skip]
 
 
+def user_repos(user, exclude):
+    """Non-archived, non-fork repos owned by `user`, private ones included.
+
+    Lists the authenticated account's repos, so `user` must be that login.
+    """
+    out = gh(
+        "api",
+        "--paginate",
+        "user/repos?affiliation=owner&per_page=100",
+        "--jq",
+        ".[] | select((.archived or .fork) | not) | .full_name",
+    )
+    skip = {e.strip() for e in exclude.split(",") if e.strip()}
+    prefix = f"{user.lower()}/"
+    repos = [r for r in out.split() if r.lower().startswith(prefix)]
+    if not repos:
+        raise GhError(f"no repos found for '{user}': is it the logged-in gh account?")
+    return [r for r in repos if r.split("/", 1)[1] not in skip]
+
+
 def use_queue(repo, texts, checks):
     """Merge queue needs a public org repo, required checks to run on the
     queued result, and merge_group triggers; otherwise keep the up-to-date
@@ -310,7 +333,13 @@ def _parse_args():
     )
     ap.add_argument("--repo", help="OWNER/NAME; workflows are read via the API")
     ap.add_argument("--org", help="apply to every non-archived repo of this org")
-    ap.add_argument("--exclude", default="", help="with --org: repo names to skip")
+    ap.add_argument(
+        "--user",
+        help="apply to every non-archived, non-fork repo owned by this gh account",
+    )
+    ap.add_argument(
+        "--exclude", default="", help="with --org/--user: repo names to skip"
+    )
     ap.add_argument(
         "--checks", help="comma-separated status checks, replaces the derived list"
     )
@@ -320,14 +349,16 @@ def _parse_args():
         help="ruleset template JSON file",
     )
     args = ap.parse_args()
-    if args.org and (args.repo or args.checks is not None):
-        ap.error("--org cannot be combined with --repo or --checks")
+    if args.org and args.user:
+        ap.error("--org and --user cannot be combined")
+    if (args.org or args.user) and (args.repo or args.checks is not None):
+        ap.error("--org/--user cannot be combined with --repo or --checks")
     return args
 
 
-def _run_org(args, template):
+def _run_sweep(repos, args, template):
     failed, unprotected = [], []
-    for repo in org_repos(args.org, args.exclude):
+    for repo in repos:
         try:
             texts = remote_workflows(repo)
             checks = derive_checks_from(texts, warn)
@@ -366,7 +397,9 @@ def main():
     template = json.loads(Path(args.template).read_text(encoding="utf-8"))
     try:
         if args.org:
-            _run_org(args, template)
+            _run_sweep(org_repos(args.org, args.exclude), args, template)
+        elif args.user:
+            _run_sweep(user_repos(args.user, args.exclude), args, template)
         else:
             _run_single(args, template)
     except GhError as e:
