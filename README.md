@@ -10,6 +10,7 @@ main-branch-protection --dry-run       # show the ruleset, change nothing
 main-branch-protection                 # create or update it
 main-branch-protection --repo OWNER/NAME          # no checkout
 main-branch-protection --org ORG [--exclude a,b]  # sweep an org
+main-branch-protection --user USER [--exclude a,b]  # sweep your own repos
 ```
 
 Needs the `gh` CLI logged in with admin rights on the repo. `--repo` and `--org`
@@ -22,7 +23,8 @@ with the list of failed repos.
 | `--dry-run` | Print the ruleset, change nothing. |
 | `--repo OWNER/NAME` | Target this repo; workflows are read via the API. |
 | `--org ORG` | Apply to every non-archived repo of the org. Cannot be combined with `--repo` or `--checks`. |
-| `--exclude a,b` | With `--org`: repo names to skip. |
+| `--user USER` | Apply to every non-archived, non-fork repo (private included) owned by USER, which must be the logged-in `gh` account. Cannot be combined with `--org`, `--repo` or `--checks`. |
+| `--exclude a,b` | With `--org` or `--user`: repo names to skip. |
 | `--checks "a,b"` | Replace the derived check list (for jobs that cannot be expanded: reusable workflows, dynamic matrices). |
 | `--template FILE` | Ruleset template JSON file. |
 | `--version` | Print the version. |

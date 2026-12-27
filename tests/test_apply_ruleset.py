@@ -180,12 +180,12 @@ def _fake_api(repos, files, calls, fail=(), private=(), no_plan=()):
 
     def run(cmd, **kw):
         args = cmd[1:]
-        url = next((a for a in args if a.startswith(("orgs/", "repos/"))), "")
+        url = next((a for a in args if a.startswith(("orgs/", "user/", "repos/"))), "")
         calls.append((args, kw.get("input")))
         repo = "/".join(url.split("/")[1:3])
         if repo in fail:
             return subprocess.CompletedProcess(cmd, 1, "", "HTTP 403 locked")
-        if url.startswith("orgs/"):
+        if url.startswith(("orgs/", "user/")):
             return subprocess.CompletedProcess(cmd, 0, "\n".join(repos), "")
         if url == f"repos/{repo}":
             body = json.dumps({"private": repo in private})
@@ -236,6 +236,40 @@ def test_org_sweep_applies_skips_and_reports_failures(monkeypatch, capsys):
     assert "created ruleset 'main-branch-protection' on o/a" in out
     assert "o/nowf: checks = []" in out
     assert "skipme" not in out and "FAILED o/b" in err
+
+
+def test_user_sweep_lists_owned_repos_and_applies(monkeypatch, capsys):
+    calls: list = []
+    repos = ["me/a", "me/skipme", "other/x"]
+    files = {"me/a": {"ci.yml": PR_WF}}
+    monkeypatch.setattr(ar.subprocess, "run", _fake_api(repos, files, calls))
+    monkeypatch.setattr(sys, "argv", ["x", "--user", "Me", "--exclude", "skipme"])
+    ar.main()
+    out = capsys.readouterr().out
+    assert "created ruleset 'main-branch-protection' on me/a" in out
+    assert "skipme" not in out and "other/x" not in out
+    listing = next(
+        a for a, _ in calls if "user/repos?affiliation=owner&per_page=100" in a
+    )
+    assert "select((.archived or .fork) | not)" in listing[-1]
+
+
+def test_user_unknown_account_fails(monkeypatch):
+    monkeypatch.setattr(ar.subprocess, "run", _fake_api(["me/a"], {}, []))
+    monkeypatch.setattr(sys, "argv", ["x", "--user", "nobody"])
+    with pytest.raises(SystemExit) as e:
+        ar.main()
+    assert "no repos found for 'nobody'" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "extra", [["--org", "o"], ["--repo", "a/b"], ["--checks", "a"]]
+)
+def test_user_rejects_conflicting_flags(monkeypatch, extra):
+    monkeypatch.setattr(sys, "argv", ["x", "--user", "me", *extra])
+    with pytest.raises(SystemExit) as e:
+        ar.main()
+    assert e.value.code == 2
 
 
 def test_org_rejects_checks_and_repo(monkeypatch):
