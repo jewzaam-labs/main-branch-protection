@@ -68,6 +68,14 @@ def triggers_on_pr(wf: dict) -> bool:
     return triggers_on(wf, "pull_request")
 
 
+def path_filtered(wf: dict) -> bool:
+    """True when the pull_request trigger has a paths filter: the workflow does
+    not run on every PR, so its checks never report and would block the merge."""
+    on = wf.get("on", wf.get(True))
+    pr = on.get("pull_request") if isinstance(on, dict) else None
+    return isinstance(pr, dict) and ("paths" in pr or "paths-ignore" in pr)
+
+
 def queue_ready(texts):
     """True when there is a pull_request workflow and each one also runs in the
     merge queue.
@@ -158,6 +166,9 @@ def derive_checks_from(texts, warn):
     for name in sorted(texts):
         wf = yaml.safe_load(texts[name]) or {}
         if not triggers_on_pr(wf):
+            continue
+        if path_filtered(wf):
+            warn(f"{name} has a pull_request paths filter: its checks are not required")
             continue
         for job_id, job in (wf.get("jobs") or {}).items():
             checks += job_checks(job_id, job, warn)

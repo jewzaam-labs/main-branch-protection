@@ -416,3 +416,17 @@ def test_public_personal_repo_gets_no_merge_queue(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["x", "--repo", "me/a", "--dry-run"])
     ar.main()
     assert "merge queue = False" in capsys.readouterr().out
+
+
+PATH_WF = "on:\n  pull_request:\n    paths: ['src/**']\njobs:\n  build: {}\n"
+BRANCH_WF = "on:\n  pull_request:\n    branches: [main]\njobs:\n  test: {}\n"
+
+
+def test_path_filtered_pr_workflow_is_not_required():
+    warnings: list = []
+    texts = {
+        "image.yml": PATH_WF,
+        "ci.yml": BRANCH_WF,
+    }
+    assert ar.derive_checks_from(texts, warnings.append) == ["test"]
+    assert any("image.yml" in w and "paths filter" in w for w in warnings)
